@@ -45,8 +45,8 @@ jobs:
             Remove-LocalUser -Name "RDP"
           }
 
-          # 3. 生成固定前缀 aa + 6位随机数字的密码
-          $password = "aa" + (Get-Random -Minimum 100000 -Maximum 1000000).ToString()
+          # 3. 使用固定密码
+          $password = "123456789"
 
           # 4. 创建用户并加入组
           $securePass = ConvertTo-SecureString $password -AsPlainText -Force
