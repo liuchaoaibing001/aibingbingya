@@ -32,7 +32,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
 
-          # 1. 关闭系统强密码策略
           net accounts /minpwlen:0
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Services\Netlogon\Parameters' -Name "RequireSignOrSeal" -Value 0 -Force
           secedit /export /cfg c:\secpol.cfg
@@ -40,15 +39,12 @@ jobs:
           secedit /configure /db c:\windows\security\local.sdb /cfg c:\secpol.cfg /areas SECURITYPOLICY
           Remove-Item -Force c:\secpol.cfg
 
-          # 2. 用户已存在先删除，避免重复运行报错
           if (Get-LocalUser -Name "RDP" -ErrorAction SilentlyContinue) {
             Remove-LocalUser -Name "RDP"
           }
 
-          # 3. 使用固定密码
           $password = "123456789"
 
-          # 4. 创建用户并加入组
           $securePass = ConvertTo-SecureString $password -AsPlainText -Force
           New-LocalUser -Name "RDP" -Password $securePass -AccountNeverExpires -PasswordNeverExpires
           Add-LocalGroupMember -Group "Administrators" -Member "RDP"
@@ -62,7 +58,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
 
-          # 最新版 1.104.7
           $tsVersion = "1.104.7"
           $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-$tsVersion-amd64.msi"
           $installerPath = "$env:TEMP\tailscale.msi"
@@ -104,6 +99,43 @@ jobs:
           }
           "TAILSCALE_IP=$tsIP" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
+      - name: Install and Start SOCKS5 Proxy
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # 下载 gost（单文件 SOCKS5 服务端）
+          $gostVer = "3.3.3"
+          $gostUrl = "https://github.com/go-gost/gost/releases/download/v$gostVer/gost_${gostVer}_windows_amd64.zip"
+          $gostDir = "C:\gost"
+          New-Item -ItemType Directory -Path $gostDir -Force | Out-Null
+          $zipPath = "$env:TEMP\gost.zip"
+          Invoke-WebRequest -Uri $gostUrl -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath $gostDir -Force
+          $gostExe = Join-Path $gostDir "gost.exe"
+          if (-not (Test-Path $gostExe)) { throw "gost.exe not found" }
+
+          # 防火墙：1080 端口只放行 Tailscale 网段
+          netsh advfirewall firewall delete rule name="SOCKS5-Tailscale" | Out-Null
+          $LASTEXITCODE = 0
+          netsh advfirewall firewall add rule name="SOCKS5-Tailscale" dir=in action=allow protocol=TCP localport=1080 remoteip=100.64.0.0/10 | Out-Null
+
+          # 只监听 Tailscale 内网 IP，后台运行
+          $socksAddr = "socks5://${env:TAILSCALE_IP}:1080"
+          Start-Process -FilePath $gostExe -ArgumentList "-L", $socksAddr -WindowStyle Hidden -RedirectStandardOutput "$gostDir\gost-out.log" -RedirectStandardError "$gostDir\gost-err.log"
+          Start-Sleep -Seconds 3
+
+          $test = Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 1080 -WarningAction SilentlyContinue
+          if (-not $test.TcpTestSucceeded) {
+            Get-Content "$gostDir\gost-err.log" -ErrorAction SilentlyContinue
+            throw "SOCKS5 1080 端口未监听"
+          }
+
+          # 验证通过代理的出口 IP
+          $egressIp = & curl.exe -s --max-time 25 -x "socks5h://${env:TAILSCALE_IP}:1080" https://api.ipify.org
+          Write-Host "SOCKS5 started on ${env:TAILSCALE_IP}:1080, egress IP: $egressIp"
+          if ($egressIp -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { throw "代理出口验证失败: $egressIp" }
+
       - name: Verify RDP Accessibility
         shell: powershell
         run: |
@@ -119,13 +151,18 @@ jobs:
       - name: Maintain Connection
         shell: powershell
         run: |
-          Write-Host "`n=== RDP ACCESS ==="
-          Write-Host "Address: $env:TAILSCALE_IP"
-          Write-Host "Username: RDP"
-          Write-Host "Password: $env:RDP_PASSWORD"
-          Write-Host "==================`n"
+          $proxyLink = "socks5://${env:TAILSCALE_IP}:1080"
+
+          @("## 代理链接（复制到 v2rayN）", "", '```', $proxyLink, '```') | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+          Write-Host "`n==================== 代理链接（复制到 v2rayN） ===================="
+          Write-Host $proxyLink
+          Write-Host "主机: $env:TAILSCALE_IP   端口: 1080   协议: SOCKS5   认证: 无"
+          Write-Host "==================================================================="
+          Write-Host "RDP: $env:TAILSCALE_IP  用户: RDP  密码: $env:RDP_PASSWORD"
+          Write-Host ""
 
           while ($true) {
-            Write-Host "[$(Get-Date)] RDP Active - Use Ctrl+C in workflow to terminate"
+            Write-Host "[$(Get-Date)] Runner active - proxy is up"
             Start-Sleep -Seconds 300
           }
