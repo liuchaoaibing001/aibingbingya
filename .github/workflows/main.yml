@@ -65,12 +65,12 @@ jobs:
           [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
           Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath
           if (-not (Test-Path $installerPath) -or (Get-Item $installerPath).Length -lt 1MB) {
-            throw "Tailscale 安装包下载失败或文件异常"
+            throw "Tailscale installer download failed"
           }
 
           $proc = Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait -PassThru
           if ($proc.ExitCode -notin 0, 3010) {
-            throw "Tailscale 安装失败，退出码： $($proc.ExitCode)"
+            throw "Tailscale install failed, exit code: $($proc.ExitCode)"
           }
           Remove-Item $installerPath -Force -ErrorAction SilentlyContinue
 
@@ -104,7 +104,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
 
-          # 下载 gost（单文件 SOCKS5 服务端）
           $gostVer = "3.3.3"
           $gostUrl = "https://github.com/go-gost/gost/releases/download/v$gostVer/gost_${gostVer}_windows_amd64.zip"
           $gostDir = "C:\gost"
@@ -115,12 +114,10 @@ jobs:
           $gostExe = Join-Path $gostDir "gost.exe"
           if (-not (Test-Path $gostExe)) { throw "gost.exe not found" }
 
-          # 防火墙：1080 端口只放行 Tailscale 网段
           netsh advfirewall firewall delete rule name="SOCKS5-Tailscale" | Out-Null
           $LASTEXITCODE = 0
           netsh advfirewall firewall add rule name="SOCKS5-Tailscale" dir=in action=allow protocol=TCP localport=1080 remoteip=100.64.0.0/10 | Out-Null
 
-          # 只监听 Tailscale 内网 IP，后台运行
           $socksAddr = "socks5://${env:TAILSCALE_IP}:1080"
           Start-Process -FilePath $gostExe -ArgumentList "-L", $socksAddr -WindowStyle Hidden -RedirectStandardOutput "$gostDir\gost-out.log" -RedirectStandardError "$gostDir\gost-err.log"
           Start-Sleep -Seconds 3
@@ -128,13 +125,12 @@ jobs:
           $test = Test-NetConnection -ComputerName $env:TAILSCALE_IP -Port 1080 -WarningAction SilentlyContinue
           if (-not $test.TcpTestSucceeded) {
             Get-Content "$gostDir\gost-err.log" -ErrorAction SilentlyContinue
-            throw "SOCKS5 1080 端口未监听"
+            throw "SOCKS5 port 1080 is not listening"
           }
 
-          # 验证通过代理的出口 IP
           $egressIp = & curl.exe -s --max-time 25 -x "socks5h://${env:TAILSCALE_IP}:1080" https://api.ipify.org
           Write-Host "SOCKS5 started on ${env:TAILSCALE_IP}:1080, egress IP: $egressIp"
-          if ($egressIp -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { throw "代理出口验证失败: $egressIp" }
+          if ($egressIp -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { throw "Proxy egress check failed: $egressIp" }
 
       - name: Verify RDP Accessibility
         shell: powershell
@@ -153,13 +149,13 @@ jobs:
         run: |
           $proxyLink = "socks5://${env:TAILSCALE_IP}:1080"
 
-          @("## 代理链接（复制到 v2rayN）", "", '```', $proxyLink, '```') | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          @("## Proxy link (copy to v2rayN)", "", '```', $proxyLink, '```') | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
 
-          Write-Host "`n==================== 代理链接（复制到 v2rayN） ===================="
+          Write-Host "`n============== PROXY LINK (copy to v2rayN) =============="
           Write-Host $proxyLink
-          Write-Host "主机: $env:TAILSCALE_IP   端口: 1080   协议: SOCKS5   认证: 无"
-          Write-Host "==================================================================="
-          Write-Host "RDP: $env:TAILSCALE_IP  用户: RDP  密码: $env:RDP_PASSWORD"
+          Write-Host "Host: $env:TAILSCALE_IP   Port: 1080   Protocol: SOCKS5   Auth: none"
+          Write-Host "=========================================================="
+          Write-Host "RDP: $env:TAILSCALE_IP  User: RDP  Password: $env:RDP_PASSWORD"
           Write-Host ""
 
           while ($true) {
